@@ -6,3 +6,9 @@ screenshots/
 wynik.jpg
 faces/*
 !faces/.gitkeep
+wynik_glos.wav
+voices/*
+!voices/.gitkeep
+# duże modele pobierają się same przy pierwszym uruchomieniu
+models/voice/
+models/faceswap/

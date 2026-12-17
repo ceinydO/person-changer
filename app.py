@@ -34,7 +34,7 @@ MODES = {
 }
 MODE_NAMES = {k: v for k, v in MODES.values()}
 
-HELP = ("1-9 tryb | n/p nast./poprz. twarz | m usta | e oczy | c kolory | f czoło | "
+HELP = ("1-9 tryb | a AI/siatka | v głos | n/p twarz | m usta | e oczy | c kolory | f czoło | "
         "b wtapianie | +/- siła | h pomoc | s zdjęcie | q wyjście")
 
 
@@ -48,7 +48,8 @@ def check_source(pts):
     left = np.linalg.norm(pts[1] - pts[234])
     right = np.linalg.norm(pts[1] - pts[454])
     if min(left, right) / max(left, right) < 0.55:
-        warn.append("twarz nie jest na wprost; schowana strona twarzy będzie rozciągnięta")
+        warn.append("twarz nie jest na wprost; w silniku siatkowym schowana strona "
+                    "będzie rozciągnięta (silnik AI radzi sobie z tym dużo lepiej)")
     return warn
 
 
@@ -57,6 +58,7 @@ class SourceFace:
         self.name = os.path.basename(path)
         self.img, self.pts = img, pts
         self.tris = triangulate(pts)
+        self.latent = None  # odcisk tożsamości dla silnika AI (liczony przy pierwszym użyciu)
 
 
 def load_sources(folder):
@@ -84,14 +86,38 @@ def load_sources(folder):
     return sources
 
 
+def load_ai(provider="auto"):
+    """Silnik AI (inswapper). Zwraca None, jeśli się nie da (wtedy działa siatka)."""
+    try:
+        from facefx.aiswap import AISwapper
+        ai = AISwapper(provider)
+        print(f"Silnik AI gotowy: {ai.provider}")
+        if not ai.on_gpu:
+            print("  uwaga: AI liczy na procesorze, będzie wolno. Zobacz README: karta graficzna.")
+        return ai
+    except Exception as e:  # brak onnxruntime, brak modelu, brak sieci...
+        print(f"Silnik AI niedostępny ({e}), używam silnika siatkowego.")
+        return None
+
+
 class App:
-    def __init__(self, sources, mode="swap"):
+    def __init__(self, sources, mode="swap", ai=None):
         self.sources = sources
         self.src_i = 0
         self.mode = mode
         self.settings = SwapSettings()
         self.live_tris = sources[0].tris if sources else None
         self.show_help = True
+        self.ai = ai
+        self.engine = "ai" if ai else "mesh"
+        self.frame_no = 0
+        self.live_latents = None  # tryb 4 + AI: odciski obu osób w kadrze
+        self.voice = None          # zmiana głosu (opcjonalnie)
+
+    def _src_latent(self, src):
+        if src.latent is None:
+            src.latent = self.ai.identity(src.img, src.pts)
+        return src.latent
 
     def apply(self, frame, faces):
         mode, s = self.mode, self.settings
@@ -99,6 +125,19 @@ class App:
             return filters.cartoon(frame)
         if not faces:
             return frame
+        self.frame_no += 1
+        use_ai = self.engine == "ai" and self.ai is not None
+        if mode == "swap2" and use_ai:
+            if len(faces) < 2:
+                self.live_latents = None
+                return frame
+            # odciski tożsamości odświeżamy co 15 klatek (to te same osoby)
+            if self.live_latents is None or self.frame_no % 15 == 0:
+                self.live_latents = [self.ai.identity(frame, faces[0]),
+                                     self.ai.identity(frame, faces[1])]
+            la, lb = self.live_latents
+            out = self.ai.swap(frame, faces[0], lb, s)
+            return self.ai.swap(out, faces[1], la, s)
         if mode == "swap2":
             if len(faces) < 2:
                 return frame
@@ -115,7 +154,10 @@ class App:
                 out = filters.mesh(out, pts)
             elif mode == "swap" and self.sources:
                 src = self.sources[self.src_i]
-                out = swap_face(out, pts, src.img, src.pts, src.tris, s)
+                if use_ai:
+                    out = self.ai.swap(out, pts, self._src_latent(src), s)
+                else:
+                    out = swap_face(out, pts, src.img, src.pts, src.tris, s)
             elif mode == "big_eyes":
                 out = filters.big_eyes(out, pts)
             elif mode == "beauty":
@@ -133,6 +175,7 @@ class App:
             parts.append(self.sources[self.src_i].name if self.sources
                          else "brak zdjęć w faces/")
         if self.mode in ("swap", "swap2"):
+            parts.append("silnik:AI" if self.engine == "ai" else "silnik:siatka")
             parts.append(f"usta:{'Twoje' if s.keep_mouth else 'zdjęcie'}")
             parts.append(f"oczy:{'Twoje' if s.keep_eyes else 'zdjęcie'}")
             parts.append(f"kolory:{'tak' if s.color_match else 'nie'}")
@@ -156,6 +199,10 @@ class App:
             s.keep_eyes = not s.keep_eyes
         elif ch == "c":
             s.color_match = not s.color_match
+        elif ch == "v" and self.voice is not None:
+            self.voice.toggle()
+        elif ch == "a" and self.ai is not None:
+            self.engine = "mesh" if self.engine == "ai" else "ai"
         elif ch == "f":
             steps = [0.0, 0.25, 0.5, 1.0]
             s.forehead = steps[(steps.index(s.forehead) + 1) % len(steps)] if s.forehead in steps else 0.25
@@ -201,6 +248,8 @@ def run_camera(args, app):
         clean = out.copy()
         if app.show_help:
             draw_text(out, ascii_pl(f"{app.status()} | {fps:.0f} FPS | twarze: {len(faces)}"), 20)
+            if app.voice is not None:
+                draw_text(out, ascii_pl(app.voice.status()), 40)
             draw_text(out, ascii_pl(HELP), out.shape[0] - 12)
         cv2.imshow("Filtry twarzy", out)
         k = cv2.waitKey(1) & 0xFF
@@ -213,6 +262,8 @@ def run_camera(args, app):
         elif k != 255:
             app.key(k)
     tracker.close()
+    if app.voice is not None:
+        app.voice.stop()
     cap.release()
     cv2.destroyAllWindows()
 
@@ -240,18 +291,34 @@ def main():
     ap.add_argument("--out", default="wynik.jpg")
     ap.add_argument("--keep-eyes", action="store_true", help="zostaw swoje oczy przy podmianie")
     ap.add_argument("--no-keep-mouth", action="store_true")
+    ap.add_argument("--engine", default="ai", choices=["ai", "mesh"],
+                    help="podmiana twarzy: ai (inswapper, realistyczniej) albo mesh (siatka, lżejsza)")
+    ap.add_argument("--provider", default="auto",
+                    help="onnxruntime: auto, DmlExecutionProvider (Windows), ROCMExecutionProvider...")
+    ap.add_argument("--voice", help="próbka docelowego głosu: włącza zmianę głosu na żywo")
+    ap.add_argument("--mic", help="mikrofon (numer lub fragment nazwy, lista: python voice.py --list-devices)")
+    ap.add_argument("--speaker", help="wyjście dźwięku, np. słuchawki albo \"CABLE Input\"")
+    from voice import add_voice_args
+    add_voice_args(ap, prefix="voice-")
     args = ap.parse_args()
 
+    ai = load_ai(args.provider) if args.engine == "ai" else None
     print("Wczytuję twarze z", args.faces)
-    app = App(load_sources(args.faces), mode=args.mode)
+    app = App(load_sources(args.faces), mode=args.mode, ai=ai)
     app.settings.keep_eyes = args.keep_eyes
     app.settings.keep_mouth = not args.no_keep_mouth
     if args.mode == "swap" and not app.sources:
         print("Uwaga: folder faces/ jest pusty, wrzuć tam zdjęcie twarzy i wciśnij 3.")
     if args.image:
         run_image(args, app)
-    else:
-        run_camera(args, app)
+        return
+    if args.voice:
+        from voicefx.live import LiveVoice
+        app.voice = LiveVoice(args.voice, args.mic, args.speaker, block_ms=args.voice_block_ms,
+                              lookahead_ms=args.voice_lookahead_ms, device=args.voice_device,
+                              half=args.voice_half, k=args.voice_k, gate_db=args.voice_gate_db)
+        app.voice.start()
+    run_camera(args, app)
 
 
 if __name__ == "__main__":
