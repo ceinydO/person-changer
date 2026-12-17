@@ -1,0 +1,258 @@
+"""Filtry i podmiana twarzy na żywo z kamery.
+
+Uruchomienie:
+    python app.py                       # kamera 0
+    python app.py --camera 1            # inna kamera
+    python app.py --image ja.jpg --mode swap --out wynik.jpg   # pojedyncze zdjęcie
+
+Twarze do podmiany wrzuć do folderu faces/ (jpg/png, wyraźna twarz na wprost).
+"""
+import argparse
+import glob
+import os
+import time
+
+import cv2
+import numpy as np
+
+from facefx import filters
+from facefx.swap import SwapSettings, swap_face, triangulate
+from facefx.tracker import FaceTracker, ImageFaceDetector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+MODES = {
+    "1": ("none", "Bez filtra"),
+    "2": ("mesh", "Siatka twarzy"),
+    "3": ("swap", "Podmiana twarzy (zdjęcie)"),
+    "4": ("swap2", "Zamiana twarzy 2 osób w kadrze"),
+    "5": ("big_eyes", "Wielkie oczy"),
+    "6": ("beauty", "Wygładzanie skóry"),
+    "7": ("lipstick", "Szminka"),
+    "8": ("pixelate", "Pikselizacja twarzy"),
+    "9": ("cartoon", "Komiks"),
+}
+MODE_NAMES = {k: v for k, v in MODES.values()}
+
+HELP = ("1-9 tryb | n/p nast./poprz. twarz | m usta | e oczy | c kolory | f czoło | "
+        "b wtapianie | +/- siła | h pomoc | s zdjęcie | q wyjście")
+
+
+def check_source(pts):
+    """Zwraca listę ostrzeżeń o jakości zdjęcia źródłowego."""
+    warn = []
+    width = np.ptp(pts[:, 0])
+    if width < 150:
+        warn.append(f"twarz jest mała ({width:.0f} px), wynik będzie rozmyty; najlepiej 300+ px")
+    # obrót głowy: odległość nosa od lewego i prawego brzegu twarzy
+    left = np.linalg.norm(pts[1] - pts[234])
+    right = np.linalg.norm(pts[1] - pts[454])
+    if min(left, right) / max(left, right) < 0.55:
+        warn.append("twarz nie jest na wprost; schowana strona twarzy będzie rozciągnięta")
+    return warn
+
+
+class SourceFace:
+    def __init__(self, path, img, pts):
+        self.name = os.path.basename(path)
+        self.img, self.pts = img, pts
+        self.tris = triangulate(pts)
+
+
+def load_sources(folder):
+    paths = sorted(p for ext in ("jpg", "jpeg", "png", "webp")
+                   for p in glob.glob(os.path.join(folder, f"*.{ext}")))
+    det = ImageFaceDetector(max_faces=1)
+    sources = []
+    for p in paths:
+        img = cv2.imread(p)
+        if img is None:
+            continue
+        # duże zdjęcia zmniejszamy: szybciej, a jakości i tak nie zabraknie
+        scale = 1000 / max(img.shape[:2])
+        if scale < 1:
+            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        faces = det.detect(img)
+        if not faces:
+            print(f"  pominięto {os.path.basename(p)}: nie znaleziono twarzy")
+            continue
+        sources.append(SourceFace(p, img, faces[0]))
+        print(f"  wczytano twarz: {os.path.basename(p)}")
+        for w in check_source(faces[0]):
+            print(f"    uwaga: {w}")
+    det.close()
+    return sources
+
+
+class App:
+    def __init__(self, sources, mode="swap"):
+        self.sources = sources
+        self.src_i = 0
+        self.mode = mode
+        self.settings = SwapSettings()
+        self.live_tris = sources[0].tris if sources else None
+        self.show_help = True
+
+    def apply(self, frame, faces):
+        mode, s = self.mode, self.settings
+        if mode == "cartoon":
+            return filters.cartoon(frame)
+        if not faces:
+            return frame
+        if mode == "swap2":
+            if len(faces) < 2:
+                return frame
+            if self.live_tris is None:
+                self.live_tris = triangulate(faces[0])
+            a, b = faces[0], faces[1]
+            src = frame.copy()  # obie twarze pobieramy z niezmienionej klatki
+            out = swap_face(frame, a, src, b, self.live_tris, s)
+            return swap_face(out, b, src, a, self.live_tris, s)
+
+        out = frame
+        for pts in faces:
+            if mode == "mesh":
+                out = filters.mesh(out, pts)
+            elif mode == "swap" and self.sources:
+                src = self.sources[self.src_i]
+                out = swap_face(out, pts, src.img, src.pts, src.tris, s)
+            elif mode == "big_eyes":
+                out = filters.big_eyes(out, pts)
+            elif mode == "beauty":
+                out = filters.beauty(out, pts)
+            elif mode == "lipstick":
+                out = filters.lipstick(out, pts)
+            elif mode == "pixelate":
+                out = filters.pixelate(out, pts)
+        return out
+
+    def status(self):
+        s = self.settings
+        parts = [MODE_NAMES[self.mode]]
+        if self.mode == "swap":
+            parts.append(self.sources[self.src_i].name if self.sources
+                         else "brak zdjęć w faces/")
+        if self.mode in ("swap", "swap2"):
+            parts.append(f"usta:{'Twoje' if s.keep_mouth else 'zdjęcie'}")
+            parts.append(f"oczy:{'Twoje' if s.keep_eyes else 'zdjęcie'}")
+            parts.append(f"kolory:{'tak' if s.color_match else 'nie'}")
+            parts.append(f"czoło:{int(s.forehead * 100)}%")
+            parts.append(f"wtapianie:{s.blend}")
+            parts.append(f"siła:{s.strength:.1f}")
+        return " | ".join(parts)
+
+    def key(self, k):
+        s = self.settings
+        ch = chr(k) if 0 <= k < 256 else ""
+        if ch in MODES:
+            self.mode = MODES[ch][0]
+        elif ch == "n" and self.sources:
+            self.src_i = (self.src_i + 1) % len(self.sources)
+        elif ch == "p" and self.sources:
+            self.src_i = (self.src_i - 1) % len(self.sources)
+        elif ch == "m":
+            s.keep_mouth = not s.keep_mouth
+        elif ch == "e":
+            s.keep_eyes = not s.keep_eyes
+        elif ch == "c":
+            s.color_match = not s.color_match
+        elif ch == "f":
+            steps = [0.0, 0.25, 0.5, 1.0]
+            s.forehead = steps[(steps.index(s.forehead) + 1) % len(steps)] if s.forehead in steps else 0.25
+        elif ch == "b":
+            s.blend = "feather" if s.blend == "seamless" else "seamless"
+        elif ch in "+=":
+            s.strength = min(1.0, s.strength + 0.1)
+        elif ch in "-_":
+            s.strength = max(0.0, s.strength - 0.1)
+        elif ch == "h":
+            self.show_help = not self.show_help
+
+
+def draw_text(img, text, y):
+    cv2.putText(img, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(img, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def ascii_pl(text):
+    # cv2.putText nie umie polskich znaków
+    return text.translate(str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "acelnoszzACELNOSZZ"))
+
+
+def run_camera(args, app):
+    cap = cv2.VideoCapture(args.camera)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.width * 9 // 16)
+    if not cap.isOpened():
+        raise SystemExit(f"Nie mogę otworzyć kamery {args.camera}")
+    tracker = FaceTracker(max_faces=2)
+    t0, fps = time.time(), 0.0
+    os.makedirs(os.path.join(HERE, "screenshots"), exist_ok=True)
+    print(HELP)
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frame = cv2.flip(frame, 1)  # lustro, jak w selfie
+        tick = time.time()
+        faces = tracker.process(frame, (tick - t0) * 1000)
+        out = app.apply(frame, faces)
+        fps = 0.9 * fps + 0.1 / max(time.time() - tick + 1e-3, 1e-3) if fps else 10
+        clean = out.copy()
+        if app.show_help:
+            draw_text(out, ascii_pl(f"{app.status()} | {fps:.0f} FPS | twarze: {len(faces)}"), 20)
+            draw_text(out, ascii_pl(HELP), out.shape[0] - 12)
+        cv2.imshow("Filtry twarzy", out)
+        k = cv2.waitKey(1) & 0xFF
+        if k in (ord("q"), 27):
+            break
+        if k == ord("s"):
+            path = os.path.join(HERE, "screenshots", time.strftime("%Y%m%d_%H%M%S.png"))
+            cv2.imwrite(path, clean)
+            print("zapisano", path)
+        elif k != 255:
+            app.key(k)
+    tracker.close()
+    cap.release()
+    cv2.destroyAllWindows()
+
+
+def run_image(args, app):
+    img = cv2.imread(args.image)
+    if img is None:
+        raise SystemExit(f"Nie mogę wczytać {args.image}")
+    det = ImageFaceDetector(max_faces=4)
+    faces = det.detect(img)
+    det.close()
+    print(f"Twarze na zdjęciu: {len(faces)}")
+    out = app.apply(img, faces)
+    cv2.imwrite(args.out, out)
+    print("zapisano", args.out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--faces", default=os.path.join(HERE, "faces"), help="folder ze zdjęciami twarzy")
+    ap.add_argument("--mode", default="swap", choices=list(MODE_NAMES))
+    ap.add_argument("--image", help="przetwórz jedno zdjęcie zamiast kamery")
+    ap.add_argument("--out", default="wynik.jpg")
+    ap.add_argument("--keep-eyes", action="store_true", help="zostaw swoje oczy przy podmianie")
+    ap.add_argument("--no-keep-mouth", action="store_true")
+    args = ap.parse_args()
+
+    print("Wczytuję twarze z", args.faces)
+    app = App(load_sources(args.faces), mode=args.mode)
+    app.settings.keep_eyes = args.keep_eyes
+    app.settings.keep_mouth = not args.no_keep_mouth
+    if args.mode == "swap" and not app.sources:
+        print("Uwaga: folder faces/ jest pusty, wrzuć tam zdjęcie twarzy i wciśnij 3.")
+    if args.image:
+        run_image(args, app)
+    else:
+        run_camera(args, app)
+
+
+if __name__ == "__main__":
+    main()

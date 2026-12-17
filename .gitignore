@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+screenshots/
+wynik.jpg
+faces/*
+!faces/.gitkeep
