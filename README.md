@@ -8,56 +8,59 @@ Program śledzi Twoją twarz z kamery (478 punktów, MediaPipe) i:
 - nakłada filtry (wielkie oczy, wygładzanie skóry, szminka, pikselizacja, komiks),
 - **zmienia Twój głos na żywo** na głos z nagranej próbki (kNN-VC, minuta–kilka minut nagrania).
 
-## Instalacja
+## Instalacja: Windows + karta AMD (krok po kroku)
 
-Potrzebny Python 3.10+, kamera i mikrofon. Do pracy na żywo karta graficzna.
+1. Zainstaluj **Python 3.12 (64-bit)** z python.org i zaznacz „Add python.exe to PATH”.
+   Nowszy Python nie zadziała z `torch-directml`.
+2. Zainstaluj [Git](https://git-scm.com) i sklonuj repo (w PowerShellu):
+
+   ```powershell
+   git clone https://github.com/ceinydO/person-changer
+   cd person-changer
+   py -3.12 -m venv venv
+   venv\Scripts\activate
+   pip install -r requirements-windows-amd.txt
+   ```
+
+   Ten plik instaluje wersje liczące na karcie przez **DirectML**:
+   `onnxruntime-directml` (twarz AI) i `torch-directml` (głos).
+   Nie instaluj do tego samego środowiska zwykłego `requirements.txt`, bo zwykły
+   `onnxruntime` gryzie się z `onnxruntime-directml`.
+3. Zaktualizuj sterownik karty (AMD Software: Adrenalin Edition).
+4. Sprawdź, czy wszystko działa:
+
+   ```powershell
+   python check_gpu.py
+   ```
+
+   Pierwsze uruchomienie pobierze modele (ok. 2 GB). Powinieneś zobaczyć `DmlExecutionProvider`
+   i `DirectML` oraz `[OK]` przy czasach. Przy `[!!]` skrypt podpowiada, co poprawić.
+5. Do zmiany głosu w Discordzie, grach i OBS zainstaluj
+   [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (rozdział niżej).
+
+Dźwięk idzie przez sterownik **WASAPI**, wybierany automatycznie, bo domyślny MME
+dokłada często 100+ ms opóźnienia.
+
+Jeśli zmiana głosu na DirectML zgłosi błąd albo `check_gpu.py` pokaże „nie nadąża”,
+masz dwie drogi:
+- na nowszych Radeonach (RX 7000/9000) AMD udostępnia PyTorch z **ROCm dla Windows**
+  (instrukcja na stronie AMD: „PyTorch on Windows”). Z nim program sam użyje karty
+  jako `cuda` i zadziała też `--voice-half`,
+- albo zwiększ blok: `--voice-block-ms 160`.
+
+> Konfiguracji AMD/Windows nie dało się sprawdzić na prawdziwym sprzęcie podczas tworzenia
+> programu. Wszystko było testowane na procesorze. Wynik `check_gpu.py` szybko pokaże, jak jest.
+
+## Instalacja: inne systemy
 
 ```bash
-cd person-changer
-python -m venv venv
-# Windows:  venv\Scripts\activate
-# Linux/Mac: source venv/bin/activate
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Potem ustaw kartę graficzną (rozdział niżej). Duże modele (ok. 2 GB) pobierają się
-same przy pierwszym uruchomieniu do `models/`.
-
-### Karta graficzna AMD
-
-Domyślne pakiety liczą na procesorze, co wystarcza do filtrów, ale nie do AI na żywo.
-
-**Windows (AMD, a także Intel i NVIDIA): DirectML**
-
-```bash
-pip uninstall -y onnxruntime
-pip install onnxruntime-directml
-pip install torch-directml
-```
-
-- `onnxruntime-directml` przyspiesza podmianę twarzy AI. Program sam wybierze
-  `DmlExecutionProvider`. To najpewniejsza droga dla AMD na Windows.
-- `torch-directml` przyspiesza zmianę głosu. Pakiet instaluje własną, nieco starszą
-  wersję PyTorch. Program wykryje go sam (`--voice-device auto`), a wymusić go możesz
-  przez `--voice-device dml`.
-- Jeśli DirectML zgłosi błąd przy głosie, AMD udostępnia też PyTorch z ROCm dla Windows
-  (nowsze karty Radeon RX 7000/9000). Instrukcje są na stronie AMD (ROCm for Windows / PyTorch).
-
-**Linux (AMD): ROCm**
-
-```bash
-# polecenie z https://pytorch.org (wybierz ROCm), np.:
-pip install torch --index-url https://download.pytorch.org/whl/rocm6.4
-```
-
-PyTorch z ROCm udaje CUDA, więc program wybierze go sam. Dla `onnxruntime` na Linuksie
-z AMD potrzebny jest pakiet ROCm/MIGraphX od AMD. Bez niego podmiana AI liczy na procesorze.
-
-Co jest używane, widać w konsoli po starcie (`Silnik AI gotowy: ...`,
-`Zmiana głosu liczy na: ...`).
-
-> Uwaga: konfiguracji AMD nie dało się sprawdzić na prawdziwej karcie podczas tworzenia
-> programu. Wszystko było testowane na procesorze.
+- **NVIDIA:** zainstaluj PyTorch z CUDA (polecenie z pytorch.org) i `onnxruntime-gpu`.
+- **Linux + AMD:** PyTorch w wersji ROCm (pytorch.org → ROCm). Program wybierze kartę sam.
+- Bez karty graficznej filtry i silnik siatkowy działają, ale AI i głos na żywo będą za wolne.
 
 ## Uruchomienie
 
@@ -171,7 +174,7 @@ Domyślnie wychodzi ok. 200–250 ms. Mniej da się uzyskać kosztem jakości i 
 
 ```bash
 python voice.py --target voices/probka.wav --block-ms 60 --lookahead-ms 20   # ok. 130-160 ms
-python voice.py --target voices/probka.wav --half                           # szybciej na karcie (ROCm/CUDA)
+python voice.py --target voices/probka.wav --half                           # szybciej (tylko ROCm/CUDA, nie DirectML)
 ```
 
 Jeśli status pokazuje **„NIE NADĄŻA”**, karta nie zdąża policzyć bloku przed następnym.
@@ -197,6 +200,7 @@ Przy szumie w tle podnieś bramkę: `--gate-db -40`.
 ```
 app.py               główny program: kamera, klawisze, głos
 voice.py             sama zmiana głosu (mikrofon albo plik)
+check_gpu.py         czy karta jest używana i czy wszystko nadąża
 facefx/tracker.py    punkty twarzy + wygładzanie
 facefx/aiswap.py     podmiana twarzy AI (inswapper + ArcFace, onnxruntime)
 facefx/swap.py       podmiana twarzy siatką

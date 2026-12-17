@@ -1,0 +1,12 @@
+# Windows + karta AMD (działa też z Intel i NVIDIA): wszystko przez DirectML.
+# Python 3.12 64-bit (torch-directml nie wspiera nowszych wersji Pythona).
+#   pip install -r requirements-windows-amd.txt
+opencv-python>=4.8
+mediapipe>=0.10.14
+numpy>=1.24
+onnxruntime-directml>=1.17   # podmiana twarzy AI na karcie (zamiast zwykłego onnxruntime)
+onnx>=1.15
+torch-directml               # zmiana głosu na karcie (instaluje pasującą wersję torch)
+sounddevice>=0.4.6
+soundfile>=0.12
+soxr>=0.3.7

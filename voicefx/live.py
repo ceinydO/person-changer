@@ -16,23 +16,49 @@ from .model import SR, VoiceModel, device_name
 from .stream import StreamingConverter
 
 
+# Sterowniki dźwięku od najszybszego. Na Windowsie to samo urządzenie występuje kilka razy
+# (MME, DirectSound, WASAPI...), a domyślny MME potrafi dołożyć 100+ ms opóźnienia.
+PREFERRED_APIS = ["Windows WASAPI", "Core Audio", "ALSA", "JACK Audio Connection Kit",
+                  "Windows DirectSound", "MME"]
+
+
+def _api_name(sd, dev):
+    return sd.query_hostapis(dev["hostapi"])["name"]
+
+
+def _api_rank(sd, dev):
+    name = _api_name(sd, dev)
+    return PREFERRED_APIS.index(name) if name in PREFERRED_APIS else len(PREFERRED_APIS)
+
+
 def find_device(spec, kind):
-    """Urządzenie po numerze albo fragmencie nazwy (None = domyślne)."""
+    """Urządzenie po numerze albo fragmencie nazwy (None = domyślne, przez najszybszy sterownik)."""
     import sounddevice as sd
+    key = "max_input_channels" if kind == "input" else "max_output_channels"
     if spec is None or spec == "":
+        # domyślne urządzenie systemu, ale przez WASAPI zamiast MME
+        for api in sd.query_hostapis():
+            if api["name"] == "Windows WASAPI":
+                idx = api["default_input_device" if kind == "input" else "default_output_device"]
+                if idx is not None and idx >= 0:
+                    return idx
         return None
     if str(spec).isdigit():
         return int(spec)
-    key = "max_input_channels" if kind == "input" else "max_output_channels"
-    for i, d in enumerate(sd.query_devices()):
-        if d[key] > 0 and str(spec).lower() in d["name"].lower():
-            return i
-    raise SystemExit(f"Nie znalazłem urządzenia „{spec}” ({kind}). Lista: python voice.py --list-devices")
+    devs = sd.query_devices()
+    matches = [i for i, d in enumerate(devs)
+               if d[key] > 0 and str(spec).lower() in d["name"].lower()]
+    if not matches:
+        raise SystemExit(f"Nie znalazłem urządzenia „{spec}” ({kind}). "
+                         "Lista: python voice.py --list-devices")
+    return min(matches, key=lambda i: _api_rank(sd, devs[i]))
 
 
 def list_devices():
     import sounddevice as sd
     print(sd.query_devices())
+    print("\nPodawaj fragment nazwy (np. --output \"CABLE Input\"); program sam wybierze "
+          "najszybszy sterownik (na Windows: WASAPI).")
 
 
 class OutputBuffer:
