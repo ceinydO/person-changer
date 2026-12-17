@@ -193,6 +193,25 @@ W Discordzie jako mikrofon wybierz „CABLE Output”. Obraz z okna programu zł
 (przechwytywanie okna → Wirtualna kamera).
 
 Zakładaj słuchawki, żeby mikrofon nie łapał przerobionego głosu z głośników.
+
+### Słuchawki Bluetooth
+
+Działają, ale warto wiedzieć, jak zachowuje się Windows:
+
+- **Mikrofon słuchawek BT** przełącza je w tryb rozmowy („Zestaw słuchawkowy”). Zwykłe
+  wyjście „Słuchawki (…)” wtedy milknie, a dźwięk ma gorszą jakość (mono, 16 kHz).
+  Program sam to wykrywa i gra na „Zestaw słuchawkowy (…)”.
+- **Lepsza jakość: mikrofon laptopa/kamery + słuchawki BT tylko do słuchania.** Słuchawki
+  zostają wtedy w trybie stereo:
+
+  ```powershell
+  python app.py --voice voices\probka.wav --mic "Mikrofon"
+  ```
+
+  (nazwę mikrofonu sprawdzisz przez `python voice.py --list-devices`)
+- Bluetooth sam dokłada ok. 100–200 ms opóźnienia w tym, co słyszysz. Rozmówcy na Discordzie
+  (przez VB-Cable) tego opóźnienia nie dostają, bo słyszą dźwięk z kabla, a nie ze słuchawek.
+
 Przy szumie w tle podnieś bramkę: `--gate-db -40`.
 
 ## Struktura

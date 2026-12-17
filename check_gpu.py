@@ -73,13 +73,21 @@ def check_audio():
     print("\n== Dźwięk ==")
     try:
         import sounddevice as sd
-        from voicefx.live import _api_name, find_device
+        from voicefx.live import _api_name, find_device, headset_output_for
     except Exception as e:
         print(BAD + f"sounddevice nie działa: {e}")
         return
+    found = {}
     for kind in ("input", "output"):
         try:
             i = find_device(None, kind)
+            if kind == "output" and found.get("input") is not None:
+                fixed = headset_output_for(found["input"], i)
+                if fixed != i:
+                    print("        (słuchawki Bluetooth w trybie rozmowy: wyjście zmienione na ich "
+                          "zestaw słuchawkowy)")
+                    i = fixed
+            found[kind] = i
             d = sd.query_devices(i, kind)
             print(f"{'mikrofon' if kind == 'input' else 'wyjście  '}: {d['name']} "
                   f"[{_api_name(sd, d)}], {int(d['default_samplerate'])} Hz")
@@ -94,5 +102,8 @@ if __name__ == "__main__":
         try:
             fn()
         except Exception as e:
+            import traceback
             print(BAD + f"błąd: {type(e).__name__}: {e}")
+            for line in traceback.format_exc().strip().splitlines()[-7:-1]:
+                print("      " + line)
     print()

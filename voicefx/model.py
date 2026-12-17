@@ -39,7 +39,8 @@ def _weights(name):
     path = os.path.abspath(os.path.join(MODEL_DIR, name))
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        print(f"Pobieram {name} (jednorazowo, WavLM ma ok. 1,2 GB)...")
+        size = "ok. 1,2 GB" if name.startswith("WavLM") else "ok. 65 MB"
+        print(f"Pobieram {name} (jednorazowo, {size})...")
         tmp = path + ".part"
         urllib.request.urlretrieve(WEIGHTS[name], tmp)
         os.replace(tmp, path)
@@ -104,6 +105,8 @@ class VoiceModel:
         del ckpt
 
         import json
+        import warnings
+        warnings.filterwarnings("ignore", message=".*weight_norm.*")
         with open(os.path.join(HERE, "knnvc", "hifigan", "config_v1_wavlm.json")) as f:
             self.hifigan = HiFiGAN(AttrDict(json.load(f)))
         state = torch.load(_weights("prematch_g_02500000.pt"), map_location="cpu",
@@ -116,19 +119,19 @@ class VoiceModel:
         if self.device.type == "cuda":
             torch.backends.cudnn.benchmark = True  # stały rozmiar bloków = szybciej
 
-    @torch.inference_mode()
+    @torch.no_grad()  # nie inference_mode: DirectML go nie obsługuje
     def features(self, wav):
         """Dźwięk 16 kHz (n,) -> wektory (n // 320 - 1, 1024) na karcie."""
         x = torch.as_tensor(wav, dtype=self.dtype, device=self.device)[None]
         return self.wavlm.extract_features(x, output_layer=LAYER, ret_layer_results=False)[0][0]
 
-    @torch.inference_mode()
+    @torch.no_grad()  # nie inference_mode: DirectML go nie obsługuje
     def vocode(self, feats):
         """Wektory (n, 1024) -> dźwięk 16 kHz (n * 320,) jako numpy."""
         y = self.hifigan(feats[None].to(self.dtype))
         return y.squeeze().float().cpu().numpy()
 
-    @torch.inference_mode()
+    @torch.no_grad()  # nie inference_mode: DirectML go nie obsługuje
     def match(self, query, pool, k=4):
         """Zastępuje każdy wektor query średnią z k najbliższych (kosinusowo) z pool."""
         q = F.normalize(query.float(), dim=-1)
@@ -136,7 +139,7 @@ class VoiceModel:
         idx = sims.topk(k, dim=-1).indices
         return pool.feats[idx].mean(dim=1)
 
-    @torch.inference_mode()
+    @torch.no_grad()  # nie inference_mode: DirectML go nie obsługuje
     def build_pool(self, wav, chunk_s=20):
         """Baza wektorów docelowego głosu. Długie nagranie liczymy kawałkami."""
         n = int(chunk_s * SR)

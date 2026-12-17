@@ -7,6 +7,7 @@ Trzy wątki, żeby dźwięk nigdy nie czekał na model:
 """
 import collections
 import queue
+import re
 import threading
 
 import numpy as np
@@ -52,6 +53,29 @@ def find_device(spec, kind):
         raise SystemExit(f"Nie znalazłem urządzenia „{spec}” ({kind}). "
                          "Lista: python voice.py --list-devices")
     return min(matches, key=lambda i: _api_rank(sd, devs[i]))
+
+
+def _model_name(name):
+    """„Zestaw słuchawkowy (REDMI Buds 8 Lite)” -> „redmi buds 8 lite”."""
+    m = re.search(r"\((.+)\)", name)
+    return m.group(1).strip().lower() if m else None
+
+
+def headset_output_for(input_idx, output_idx):
+    """Słuchawki Bluetooth: gdy ich mikrofon jest w użyciu, Windows przełącza je w tryb
+    rozmowy (HFP) i zwykłe wyjście „Słuchawki (X)” milknie; grać trzeba na „Zestaw
+    słuchawkowy (X)”, czyli wyjściu o tej samej nazwie co mikrofon. Zwraca poprawione wyjście."""
+    import sounddevice as sd
+    i_dev = sd.query_devices(input_idx, "input")
+    o_dev = sd.query_devices(output_idx, "output")
+    same = _model_name(i_dev["name"])
+    if not same or same != _model_name(o_dev["name"]) or i_dev["name"] == o_dev["name"]:
+        return output_idx
+    for j, d in enumerate(sd.query_devices()):
+        if (d["max_output_channels"] > 0 and d["name"] == i_dev["name"]
+                and d["hostapi"] == i_dev["hostapi"]):
+            return j
+    return output_idx
 
 
 def list_devices():
@@ -117,6 +141,16 @@ class LiveVoice:
                                        lookahead_ms=lookahead_ms, k=k, gate_db=gate_db)
         self.input_device = find_device(input_device, "input")
         self.output_device = find_device(output_device, "output")
+        if not output_device:  # wyjście domyślne: dopasuj do słuchawek BT z mikrofonem
+            try:
+                fixed = headset_output_for(self.input_device, self.output_device)
+                if fixed != self.output_device:
+                    import sounddevice as sd
+                    print("Mikrofon słuchawek Bluetooth przełącza je w tryb rozmowy, więc dźwięk "
+                          f"idzie na: {sd.query_devices(fixed)['name']}")
+                    self.output_device = fixed
+            except Exception:
+                pass
         self.jitter_ms = jitter_ms
         self.enabled = True
         self.running = False
