@@ -226,46 +226,72 @@ def ascii_pl(text):
     return text.translate(str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "acelnoszzACELNOSZZ"))
 
 
+WINDOW = "Filtry twarzy"
+
+
+def open_camera(index, width):
+    """Otwiera kamerę. Na Windowsie najpierw przez DirectShow: domyślny sterownik
+    (Media Foundation) potrafi otwierać kamerę bardzo długo albo zawisnąć."""
+    print(f"Otwieram kamerę {index}...", flush=True)
+    backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if os.name == "nt" else [cv2.CAP_ANY]
+    for backend in backends:
+        cap = cv2.VideoCapture(index, backend)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, width * 9 // 16)
+            ok, _ = cap.read()
+            if ok:
+                return cap
+        cap.release()
+    raise SystemExit(
+        f"Nie mogę otworzyć kamery {index}. Sprawdź, czy nie używa jej inny program "
+        "(Discord, przeglądarka, Teams, poprzednie uruchomienie: Menedżer zadań -> python.exe), "
+        "albo spróbuj --camera 1.")
+
+
 def run_camera(args, app):
-    cap = cv2.VideoCapture(args.camera)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.width * 9 // 16)
-    if not cap.isOpened():
-        raise SystemExit(f"Nie mogę otworzyć kamery {args.camera}")
+    cap = open_camera(args.camera, args.width)
     tracker = FaceTracker(max_faces=2)
     t0, fps = time.time(), 0.0
     os.makedirs(os.path.join(HERE, "screenshots"), exist_ok=True)
     print(HELP)
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        frame = cv2.flip(frame, 1)  # lustro, jak w selfie
-        tick = time.time()
-        faces = tracker.process(frame, (tick - t0) * 1000)
-        out = app.apply(frame, faces)
-        fps = 0.9 * fps + 0.1 / max(time.time() - tick + 1e-3, 1e-3) if fps else 10
-        clean = out.copy()
-        if app.show_help:
-            draw_text(out, ascii_pl(f"{app.status()} | {fps:.0f} FPS | twarze: {len(faces)}"), 20)
-            if app.voice is not None:
-                draw_text(out, ascii_pl(app.voice.status()), 40)
-            draw_text(out, ascii_pl(HELP), out.shape[0] - 12)
-        cv2.imshow("Filtry twarzy", out)
-        k = cv2.waitKey(1) & 0xFF
-        if k in (ord("q"), 27):
-            break
-        if k == ord("s"):
-            path = os.path.join(HERE, "screenshots", time.strftime("%Y%m%d_%H%M%S.png"))
-            cv2.imwrite(path, clean)
-            print("zapisano", path)
-        elif k != 255:
-            app.key(k)
-    tracker.close()
-    if app.voice is not None:
-        app.voice.stop()
-    cap.release()
-    cv2.destroyAllWindows()
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frame = cv2.flip(frame, 1)  # lustro, jak w selfie
+            tick = time.time()
+            faces = tracker.process(frame, (tick - t0) * 1000)
+            out = app.apply(frame, faces)
+            fps = 0.9 * fps + 0.1 / max(time.time() - tick + 1e-3, 1e-3) if fps else 10
+            clean = out.copy()
+            if app.show_help:
+                draw_text(out, ascii_pl(f"{app.status()} | {fps:.0f} FPS | twarze: {len(faces)}"), 20)
+                if app.voice is not None:
+                    draw_text(out, ascii_pl(app.voice.status()), 40)
+                draw_text(out, ascii_pl(HELP), out.shape[0] - 12)
+            cv2.imshow(WINDOW, out)
+            k = cv2.waitKey(1) & 0xFF
+            if k in (ord("q"), 27):
+                break
+            # zamknięcie okna krzyżykiem kończy program (inaczej działałby dalej w tle)
+            if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                break
+            if k == ord("s"):
+                path = os.path.join(HERE, "screenshots", time.strftime("%Y%m%d_%H%M%S.png"))
+                cv2.imwrite(path, clean)
+                print("zapisano", path)
+            elif k != 255:
+                app.key(k)
+    except KeyboardInterrupt:
+        pass
+    finally:  # zawsze zwalniamy kamerę i mikrofon, nawet po błędzie
+        tracker.close()
+        if app.voice is not None:
+            app.voice.stop()
+        cap.release()
+        cv2.destroyAllWindows()
 
 
 def run_image(args, app):
