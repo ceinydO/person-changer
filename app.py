@@ -342,7 +342,8 @@ def main():
         from voicefx.live import LiveVoice
         app.voice = LiveVoice(args.voice, args.mic, args.speaker, block_ms=args.voice_block_ms,
                               lookahead_ms=args.voice_lookahead_ms, device=args.voice_device,
-                              half=args.voice_half, k=args.voice_k, gate_db=args.voice_gate_db)
+                              half=args.voice_half, k=args.voice_k, gate_db=args.voice_gate_db,
+                              max_ref_min=args.voice_max_ref_min)
         app.voice.start()
     run_camera(args, app)
 

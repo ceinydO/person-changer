@@ -133,10 +133,10 @@ class OutputBuffer:
 class LiveVoice:
     def __init__(self, target, input_device=None, output_device=None, block_ms=100,
                  lookahead_ms=40, device="auto", half=False, k=4, gate_db=-48.0,
-                 jitter_ms=30, model=None):
+                 jitter_ms=30, model=None, max_ref_min=8.0):
         self.model = model or VoiceModel(device, half=half)
         print(f"Zmiana głosu liczy na: {device_name(self.model.device)}")
-        self.pool = self.model.load_target(target)
+        self.pool = self.model.load_target(target, max_minutes=max_ref_min)
         self.conv = StreamingConverter(self.model, self.pool, block_ms=block_ms,
                                        lookahead_ms=lookahead_ms, k=k, gate_db=gate_db)
         self.input_device = find_device(input_device, "input")

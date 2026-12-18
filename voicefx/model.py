@@ -94,6 +94,8 @@ def load_audio(path, sr=SR):
 
 class VoiceModel:
     def __init__(self, device="auto", half=False):
+        import warnings
+        warnings.filterwarnings("ignore", message=".*weight_norm.*")  # ostrzeżenie z kodu modeli
         self.device = pick_device(device)
         self.half = half and self.device.type == "cuda"
         self.dtype = torch.float16 if self.half else torch.float32
@@ -105,8 +107,6 @@ class VoiceModel:
         del ckpt
 
         import json
-        import warnings
-        warnings.filterwarnings("ignore", message=".*weight_norm.*")
         with open(os.path.join(HERE, "knnvc", "hifigan", "config_v1_wavlm.json")) as f:
             self.hifigan = HiFiGAN(AttrDict(json.load(f)))
         state = torch.load(_weights("prematch_g_02500000.pt"), map_location="cpu",
@@ -147,8 +147,13 @@ class VoiceModel:
                  if len(wav[i:i + n]) > 2 * HOP]
         return VoicePool(torch.cat(parts).float())
 
-    def load_target(self, path, use_cache=True):
-        """Wczytuje próbkę docelowego głosu (z pamięcią podręczną na dysku)."""
+    def load_target(self, path, use_cache=True, max_minutes=8.0):
+        """Wczytuje próbkę docelowego głosu (z pamięcią podręczną na dysku).
+
+        Z bardzo długich próbek bierzemy równomiernie rozłożone fragmenty, odpowiadające
+        `max_minutes` minutom. Powyżej kilku minut jakość prawie nie rośnie, a każdy blok
+        mowy liczyłby się coraz dłużej (porównanie z każdym fragmentem próbki).
+        """
         with open(path, "rb") as f:
             key = hashlib.sha1(f.read()).hexdigest()[:16]
         cache = os.path.abspath(os.path.join(MODEL_DIR, "cache", f"{key}.pt"))
@@ -164,6 +169,13 @@ class VoiceModel:
             pool = self.build_pool(wav)
             os.makedirs(os.path.dirname(cache), exist_ok=True)
             torch.save(pool.feats.cpu(), cache)
+        max_frames = int(max_minutes * 60 * SR / HOP) if max_minutes else 0
+        if max_frames and len(pool) > max_frames:
+            idx = torch.linspace(0, len(pool) - 1, max_frames, device=pool.feats.device).long()
+            print(f"Próbka ma {len(pool) * HOP / SR / 60:.0f} min mowy; używam równomiernie "
+                  f"wybranych fragmentów odpowiadających {max_minutes:g} min (szybciej na żywo, "
+                  "--max-ref-min zmienia limit)")
+            pool = VoicePool(pool.feats[idx])
         return pool
 
 

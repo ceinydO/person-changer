@@ -21,6 +21,8 @@ def add_voice_args(ap, prefix=""):
                     help="auto, cuda (NVIDIA/AMD ROCm), dml (DirectML, Windows), cpu")
     ap.add_argument(f"--{prefix}half", action="store_true", help="połowiczna precyzja (szybciej na karcie)")
     ap.add_argument(f"--{prefix}k", type=int, default=4, help="ilu sąsiadów uśredniać (więcej = gładziej)")
+    ap.add_argument(f"--{prefix}max-ref-min", type=float, default=8.0,
+                    help="ile minut z próbki używać (dłuższa = wolniej, a niewiele lepiej); 0 = całość")
     ap.add_argument(f"--{prefix}gate-db", type=float, default=-48.0,
                     help="bramka szumów: poniżej tej głośności cisza (podnieś przy szumie w tle)")
 
@@ -49,7 +51,7 @@ def main():
 
     if args.file:
         from voicefx.stream import convert_file
-        pool = model.load_target(args.target)
+        pool = model.load_target(args.target, max_minutes=args.max_ref_min)
         wav = load_audio(args.file)
         t = time.time()
         out, conv = convert_file(model, pool, wav, block_ms=args.block_ms,
@@ -63,7 +65,8 @@ def main():
 
     from voicefx.live import LiveVoice
     live = LiveVoice(args.target, args.input, args.output, block_ms=args.block_ms,
-                     lookahead_ms=args.lookahead_ms, k=args.k, gate_db=args.gate_db, model=model)
+                     lookahead_ms=args.lookahead_ms, k=args.k, gate_db=args.gate_db, model=model,
+                     max_ref_min=args.max_ref_min)
     live.start()
     print("Mów! Enter = przełącz głos nowy/Twój, q + Enter = wyjście")
     try:
