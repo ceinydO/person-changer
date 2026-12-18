@@ -130,10 +130,40 @@ class OutputBuffer:
         return out
 
 
+class OutputPath:
+    """Jedno wyjście dźwięku (np. kabel do Discorda albo odsłuch w słuchawkach)."""
+
+    def __init__(self, device, jitter_ms, volume=1.0):
+        import sounddevice as sd
+        self.info = sd.query_devices(device, "output")
+        self.device, self.volume = device, volume
+        self.sr = int(self.info["default_samplerate"])
+        self.ch = min(2, int(self.info["max_output_channels"]))
+        self.rs_conv = soxr.ResampleStream(SR, self.sr, 1, dtype="float32", quality="LQ")
+        self.rs_bypass = soxr.ResampleStream(SR, self.sr, 1, dtype="float32", quality="LQ")
+        self.buf = OutputBuffer(self.sr, jitter_ms)
+        self.stream = sd.OutputStream(device=device, channels=self.ch, samplerate=self.sr,
+                                      blocksize=int(self.sr / 100), dtype="float32",
+                                      latency="low", callback=self._callback)
+
+    def _callback(self, outdata, frames, t, status):
+        outdata[:] = self.buf.read(frames)[:, None]
+
+    def feed(self, converted16, original16, enabled):
+        # oba resamplery dostają dane zawsze, żeby przełączenie głosu było płynne
+        y = self.rs_conv.resample_chunk(converted16)
+        b = self.rs_bypass.resample_chunk(original16)
+        out = y if enabled else b
+        if self.volume != 1.0:
+            out = out * np.float32(self.volume)
+        self.buf.write(out.astype(np.float32, copy=False))
+
+
 class LiveVoice:
     def __init__(self, target, input_device=None, output_device=None, block_ms=100,
                  lookahead_ms=40, device="auto", half=False, k=4, gate_db=-48.0,
-                 jitter_ms=30, model=None, max_ref_min=8.0):
+                 jitter_ms=30, model=None, max_ref_min=8.0, monitor=None,
+                 monitor_volume=0.7):
         self.model = model or VoiceModel(device, half=half)
         print(f"Zmiana głosu liczy na: {device_name(self.model.device)}")
         self.pool = self.model.load_target(target, max_minutes=max_ref_min)
@@ -151,6 +181,17 @@ class LiveVoice:
                     self.output_device = fixed
             except Exception:
                 pass
+        # odsłuch: monitor=None -> wyłączony, "" -> domyślne słuchawki, tekst -> to urządzenie
+        self.monitor_device = None
+        if monitor is not None:
+            self.monitor_device = find_device(monitor or None, "output")
+            if not monitor:
+                try:
+                    self.monitor_device = headset_output_for(self.input_device,
+                                                             self.monitor_device)
+                except Exception:
+                    pass
+        self.monitor_volume = monitor_volume
         self.jitter_ms = jitter_ms
         self.enabled = True
         self.running = False
@@ -167,21 +208,19 @@ class LiveVoice:
     def start(self):
         import sounddevice as sd
         in_info = sd.query_devices(self.input_device, "input")
-        out_info = sd.query_devices(self.output_device, "output")
         self.in_sr = int(in_info["default_samplerate"])
-        self.out_sr = int(out_info["default_samplerate"])
-        self.out_ch = min(2, int(out_info["max_output_channels"]))
         self.rs_in = soxr.ResampleStream(self.in_sr, SR, 1, dtype="float32", quality="LQ")
-        self.rs_out = soxr.ResampleStream(SR, self.out_sr, 1, dtype="float32", quality="LQ")
-        self.rs_bypass = soxr.ResampleStream(SR, self.out_sr, 1, dtype="float32", quality="LQ")
-        self.out = OutputBuffer(self.out_sr, self.jitter_ms)
+        self.main = OutputPath(self.output_device, self.jitter_ms)
+        self.paths = [self.main]
+        self.monitor = None
+        if self.monitor_device is not None and self.monitor_device != self.output_device:
+            self.monitor = OutputPath(self.monitor_device, self.jitter_ms, self.monitor_volume)
+            self.paths.append(self.monitor)
+        self.out = self.main.buf  # zgodność: status i statystyki przerw
         self.dev_latency_ms = 0.0
 
         def on_input(indata, frames, t, status):
             self.q.put(indata[:, 0].copy())
-
-        def on_output(outdata, frames, t, status):
-            outdata[:] = self.out.read(frames)[:, None]
 
         self.running = True
         self.worker = threading.Thread(target=self._work, daemon=True)
@@ -189,15 +228,14 @@ class LiveVoice:
         self.in_stream = sd.InputStream(device=self.input_device, channels=1,
                                         samplerate=self.in_sr, blocksize=int(self.in_sr / 100),
                                         dtype="float32", latency="low", callback=on_input)
-        self.out_stream = sd.OutputStream(device=self.output_device, channels=self.out_ch,
-                                          samplerate=self.out_sr,
-                                          blocksize=int(self.out_sr / 100),
-                                          dtype="float32", latency="low", callback=on_output)
         self.in_stream.start()
-        self.out_stream.start()
-        self.dev_latency_ms = 1000 * (self.in_stream.latency + self.out_stream.latency)
-        print(f"Mikrofon: {in_info['name']} ({self.in_sr} Hz) -> wyjście: {out_info['name']} "
-              f"({self.out_sr} Hz)")
+        for path in self.paths:
+            path.stream.start()
+        self.dev_latency_ms = 1000 * (self.in_stream.latency + self.main.stream.latency)
+        print(f"Mikrofon: {in_info['name']} ({self.in_sr} Hz) -> wyjście: "
+              f"{self.main.info['name']} ({self.main.sr} Hz)")
+        if self.monitor:
+            print(f"Odsłuch: {self.monitor.info['name']} (głośność {self.monitor_volume:.0%})")
         print(f"Szacowane opóźnienie: {self.latency_ms():.0f} ms")
 
     def _work(self):
@@ -209,15 +247,11 @@ class LiveVoice:
             self.process(x)
 
     def process(self, x):
-        """Jeden kawałek z mikrofonu (w częstotliwości mikrofonu) -> bufor wyjściowy."""
+        """Jeden kawałek z mikrofonu (w częstotliwości mikrofonu) -> wszystkie wyjścia."""
         x16 = self.rs_in.resample_chunk(x)
         y16 = self.conv.push(x16)  # liczymy zawsze, żeby przełączenie było płynne
-        if self.enabled:
-            y = self.rs_out.resample_chunk(y16)
-        else:
-            y = self.rs_bypass.resample_chunk(x16)
-            self.rs_out.resample_chunk(y16)
-        self.out.write(y.astype(np.float32))
+        for path in self.paths:
+            path.feed(y16, x16, self.enabled)
 
     def latency_ms(self):
         """Opóźnienie: algorytm + liczenie + bufor + karta dźwiękowa."""
@@ -234,10 +268,11 @@ class LiveVoice:
 
     def stop(self):
         self.running = False
-        for s in ("in_stream", "out_stream"):
-            if hasattr(self, s):
-                getattr(self, s).stop()
-                getattr(self, s).close()
+        streams = [getattr(self, "in_stream", None)] + [p.stream for p in getattr(self, "paths", [])]
+        for st in streams:
+            if st is not None:
+                st.stop()
+                st.close()
 
     def status(self):
         if not self.running:
