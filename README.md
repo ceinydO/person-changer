@@ -48,8 +48,8 @@ masz dwie drogi:
   jako `cuda` i zadziała też `--voice-half`,
 - albo zwiększ blok: `--voice-block-ms 160`.
 
-> Konfiguracji AMD/Windows nie dało się sprawdzić na prawdziwym sprzęcie podczas tworzenia
-> programu. Wszystko było testowane na procesorze. Wynik `check_gpu.py` szybko pokaże, jak jest.
+Sprawdzone na Windows 11 z kartą AMD przez DirectML (`check_gpu.py`): podmiana twarzy AI
+ok. 10 ms na twarz (ok. 30 klatek/s z kamerą), zmiana głosu ok. 30 ms na blok 100 ms.
 
 ## Instalacja: inne systemy
 
@@ -64,26 +64,53 @@ pip install -r requirements.txt
 
 ## Uruchomienie
 
-1. Wrzuć zdjęcia twarzy do `faces/` (jpg/png).
-2. Opcjonalnie wrzuć próbkę głosu do `voices/` (wav/mp3/flac).
-3. Uruchom:
+1. Wrzuć zdjęcia twarzy do `faces\` (jpg/png).
+2. Opcjonalnie wrzuć próbkę głosu do `voices\` (wav, mp3, flac, ogg; nie m4a ani mp4).
+3. W **każdym nowym oknie** PowerShell najpierw:
 
-```bash
-python app.py                                   # sama twarz
-python app.py --voice voices/probka.wav         # twarz + głos
-python voice.py --target voices/probka.wav      # sam głos, bez kamery
+   ```powershell
+   cd C:\person-changer\person-changer
+   venv\Scripts\activate
+   ```
+
+   (na początku linii pojawi się `(venv)`)
+4. Uruchom:
+
+   ```powershell
+   python app.py                                                  # sama twarz
+   python app.py --voice voices\probka.mp3 --mic "C920"           # twarz + głos
+   python voice.py --target voices\probka.mp3 --input "C920"      # sam głos, bez kamery
+   ```
+
+Mikrofon najlepiej podawać wprost (`--mic` w `app.py`, `--input` w `voice.py`): bez tego
+program bierze domyślny mikrofon Windowsa, a ten potrafi się sam zmienić, gdy podłączysz
+kamerę albo rozłączą się słuchawki. Wystarczy fragment nazwy; listę pokaże:
+
+```powershell
+python voice.py --list-devices
 ```
+
+Nie uruchamiaj jednocześnie `voice.py` i `app.py --voice`, bo głos byłby przetwarzany dwa razy.
 
 Inne opcje:
 
-```bash
+```powershell
 python app.py --engine mesh       # silnik siatkowy zamiast AI (lżejszy)
 python app.py --camera 1          # druga kamera
 python app.py --width 640         # mniejsza rozdzielczość = więcej FPS
 python app.py --image ja.jpg --mode swap --out wynik.jpg   # pojedyncze zdjęcie
-python voice.py --list-devices    # lista mikrofonów i wyjść
-python voice.py --target voices/probka.wav --file ja.wav --out test.wav  # test głosu na nagraniu
+python voice.py --target voices\probka.mp3 --file ja.wav --out test.wav  # test głosu na nagraniu
 ```
+
+### Aktualizacja
+
+W folderze projektu (`C:\person-changer\person-changer`, nie piętro wyżej):
+
+```powershell
+git pull
+```
+
+Pobrane modele, `venv`, zdjęcia i próbki zostają.
 
 ## Klawisze
 
@@ -161,6 +188,28 @@ Nic nie trzeba trenować. Kod modeli pochodzi z [kNN-VC](https://github.com/bsha
 - **Czysta mowa:** bez muzyki, echa, szumu i innych osób. Cisze są wycinane automatycznie.
 - **Różnorodna mowa** (różne głoski, intonacje) jest lepsza niż jedno zdanie powtarzane.
 
+### Opcje głosu
+
+W `voice.py` i w `app.py` opcje są te same, ale w `app.py` mają przedrostek `voice-`:
+
+| `voice.py` | `app.py` | Co robi | Domyślnie |
+|---|---|---|---|
+| `--target` | `--voice` | próbka docelowego głosu | – |
+| `--input` | `--mic` | mikrofon (fragment nazwy albo numer) | domyślny Windowsa |
+| `--output` | `--speaker` | wyjście, np. `"CABLE Input"` | domyślne słuchawki |
+| `--block-ms` | `--voice-block-ms` | wielkość bloku: mniej = mniejsze opóźnienie | 100 |
+| `--lookahead-ms` | `--voice-lookahead-ms` | podgląd w przód: więcej = lepsza jakość | 40 |
+| `--k` | `--voice-k` | ilu fragmentów próbki uśredniać: więcej = gładziej | 4 |
+| `--max-ref-min` | `--voice-max-ref-min` | ile minut próbki używać (0 = całość) | 8 |
+| `--gate-db` | `--voice-gate-db` | bramka szumów: podnieś (np. -40) przy szumie w tle | -48 |
+| `--device` | `--voice-device` | `auto`, `dml` (DirectML), `cuda`, `cpu` | auto |
+| `--half` | `--voice-half` | połowiczna precyzja (tylko ROCm/CUDA) | wył. |
+
+**Długie próbki:** z próbki dłuższej niż 8 minut program bierze równomiernie rozłożone
+fragmenty odpowiadające 8 minutom. Każdy blok mowy porównywany jest z całą bazą, więc przy
+24-minutowej próbce liczenie rosło z ~30 do ~80 ms na blok i dźwięk się rwał, a jakość
+powyżej kilku minut prawie nie rośnie.
+
 ### Na żywo: opóźnienie
 
 Mowa jest liczona w blokach (`voicefx/stream.py`):
@@ -170,49 +219,124 @@ opóźnienie ≈ blok (100 ms) + podgląd w przód (40 ms) + przenikanie (20 ms)
            + liczenie na karcie + bufor (30 ms) + karta dźwiękowa
 ```
 
-Domyślnie wychodzi ok. 200–250 ms. Mniej da się uzyskać kosztem jakości i obciążenia:
+Domyślnie wychodzi ok. 230–300 ms (pokazuje to linia statusu). Mniej da się uzyskać
+kosztem jakości i obciążenia:
 
-```bash
-python voice.py --target voices/probka.wav --block-ms 60 --lookahead-ms 20   # ok. 130-160 ms
-python voice.py --target voices/probka.wav --half                           # szybciej (tylko ROCm/CUDA, nie DirectML)
+```powershell
+python voice.py --target voices\probka.mp3 --block-ms 60 --lookahead-ms 20
 ```
 
-Jeśli status pokazuje **„NIE NADĄŻA”**, karta nie zdąża policzyć bloku przed następnym.
-Wtedy zwiększ `--block-ms` (np. 160).
+Jeśli status pokazuje **„NIE NADĄŻA”** albo rośnie licznik „przerwy w dźwięku”, karta nie
+zdąża policzyć bloku przed następnym. Wtedy zwiększ blok (np. `--block-ms 160`) albo skróć
+próbkę (`--max-ref-min 5`).
 
-### Nowy głos na Discordzie, w grach, OBS
+## Discord: nowy głos i nowa twarz
 
-Zainstaluj wirtualny kabel audio, np. **VB-Audio Virtual Cable** (Windows), i wyślij
-do niego wynik:
+### Głos: VB-CABLE
 
-```bash
-python app.py --voice voices/probka.wav --speaker "CABLE Input"
-```
+1. Pobierz **VB-CABLE Driver** z https://vb-audio.com/Cable/, rozpakuj, uruchom
+   `VBCABLE_Setup_x64.exe` jako administrator → „Install Driver” → restart komputera.
+2. Wyślij nowy głos do kabla:
 
-W Discordzie jako mikrofon wybierz „CABLE Output”. Obraz z okna programu złapiesz w OBS
-(przechwytywanie okna → Wirtualna kamera).
+   ```powershell
+   python app.py --voice voices\probka.mp3 --mic "C920" --speaker "CABLE Input"
+   ```
 
-Zakładaj słuchawki, żeby mikrofon nie łapał przerobionego głosu z głośników.
+3. W Discordzie: **Ustawienia → Głos i wideo**
+   - urządzenie wejściowe: **CABLE Output (VB-Audio Virtual Cable)**,
+   - urządzenie wyjściowe: Twoje słuchawki,
+   - **wyłącz** redukcję szumów (Krisp), redukcję echa i automatyczną regulację głośności
+     (potrafią zniekształcić przerobiony głos),
+   - czułość wejścia ustaw ręcznie albo użyj „Naciśnij, aby mówić”.
+
+Zakładaj słuchawki, żeby mikrofon nie łapał dźwięku z głośników.
+
+### Obraz: OBS + wirtualna kamera
+
+1. Zainstaluj **OBS Studio** (https://obsproject.com) i uruchom `app.py`.
+2. W oknie programu naciśnij `h`, żeby schować napisy.
+3. W OBS: **Źródła → + → Przechwytywanie okna** → nazwa (np. `Kamera`) → OK.
+   - **Okno:** `[python.exe]: Filtry twarzy`
+   - **Metoda przechwytywania:** „Windows 10 (1903 i nowszy)”; gdy obraz jest czarny, „BitBlt”
+   - odznacz **Przechwytuj kursor**
+4. Prawy przycisk na źródle → **Przekształć → Dopasuj do ekranu** (Ctrl+F).
+5. **Synchronizacja ust:** głos jest opóźniony bardziej niż obraz. Prawy przycisk na źródle
+   → **Filtry → + → Opóźnienie renderowania** → ok. **200 ms** (dopasuj do opóźnienia
+   z linii statusu programu).
+6. Po prawej na dole: **Uruchom wirtualną kamerę**.
+7. W Discordzie: **Ustawienia → Głos i wideo → Kamera: OBS Virtual Camera**.
+
+Nie minimalizuj okna programu (zminimalizowane okno przestaje się odświeżać w OBS),
+wystarczy zasłonić je innym.
+
+### Jak usłyszeć siebie
+
+Gdy głos idzie do kabla, sam go nie słyszysz. Odsłuch w Windowsie:
+
+1. Win+R → `mmsys.cpl` → zakładka **Nagrywanie**.
+2. Dwuklik na **CABLE Output** → zakładka **Nasłuchiwanie**.
+3. Zaznacz **„Nasłuchuj tego urządzenia”**, wybierz słuchawki → OK.
+
+Własny głos opóźniony o ~250 ms (plus Bluetooth) bardzo przeszkadza w mówieniu, więc
+włączaj to tylko na chwilę, żeby sprawdzić brzmienie.
 
 ### Słuchawki Bluetooth
 
-Działają, ale warto wiedzieć, jak zachowuje się Windows:
+- **Mikrofon słuchawek BT** przełącza je w tryb rozmowy („Zestaw słuchawkowy”): dźwięk
+  mono, 16 kHz, a model gorzej rozpoznaje głoski. Program sam gra wtedy na
+  „Zestaw słuchawkowy (…)”, jeśli Windows pokazuje takie wyjście.
+- **Lepiej: mikrofon kamery albo laptopa + słuchawki BT tylko do słuchania** (`--mic "C920"`).
+  Słuchawki zostają w trybie stereo, a głos brzmi lepiej.
+- Bluetooth sam dokłada ok. 100–200 ms w tym, co słyszysz. Rozmówcy na Discordzie tego
+  nie dostają, bo słyszą dźwięk z kabla.
 
-- **Mikrofon słuchawek BT** przełącza je w tryb rozmowy („Zestaw słuchawkowy”). Zwykłe
-  wyjście „Słuchawki (…)” wtedy milknie, a dźwięk ma gorszą jakość (mono, 16 kHz).
-  Program sam to wykrywa i gra na „Zestaw słuchawkowy (…)”.
-- **Lepsza jakość: mikrofon laptopa/kamery + słuchawki BT tylko do słuchania.** Słuchawki
-  zostają wtedy w trybie stereo:
+## Gdy coś nie działa
 
-  ```powershell
-  python app.py --voice voices\probka.wav --mic "Mikrofon"
-  ```
+**Głos brzmi robotycznie / metalicznie**
 
-  (nazwę mikrofonu sprawdzisz przez `python voice.py --list-devices`)
-- Bluetooth sam dokłada ok. 100–200 ms opóźnienia w tym, co słyszysz. Rozmówcy na Discordzie
-  (przez VB-Cable) tego opóźnienia nie dostają, bo słyszą dźwięk z kabla, a nie ze słuchawek.
+1. **Próbka:** najczęstsza przyczyna. Muzyka, szum, pogłos, inne osoby albo mocna
+   kompresja (nagrania z Discorda, TikToka, YouTube) dają metaliczny dźwięk. Najlepiej
+   3–8 minut czystej mowy: telefon blisko ust, cichy pokój, czytanie na głos.
+2. **Mikrofon:** zamiast mikrofonu słuchawek BT użyj mikrofonu kamery (`--mic "C920"`).
+3. **Gładsze ustawienia** (kosztem ok. 100 ms opóźnienia):
 
-Przy szumie w tle podnieś bramkę: `--gate-db -40`.
+   ```powershell
+   python app.py --voice voices\probka.mp3 --mic "C920" --speaker "CABLE Input" --voice-k 8 --voice-max-ref-min 0 --voice-block-ms 160 --voice-lookahead-ms 80
+   ```
+
+4. **Gdzie leży problem:** nagraj siebie (np. Dyktafonem Windows) i przerób plik:
+
+   ```powershell
+   python voice.py --target voices\probka.mp3 --file ja.wav --out test.wav --k 8
+   ```
+
+   Jeśli `test.wav` też brzmi robotycznie, winna jest próbka albo granica możliwości
+   kNN-VC. Jeśli plik brzmi dobrze, a na żywo nie, problem leży w mikrofonie lub ustawieniach.
+
+kNN-VC nie wymaga trenowania, ale ma swój sufit jakości. Najbardziej realistyczny głos
+na żywo dają modele trenowane na głosie konkretnej osoby (np. RVC: ok. 10 minut nagrania
+i ok. godziny trenowania na karcie).
+
+**„Nie mogę otworzyć kamery”**
+
+Kamery używa inny program: Discord, przeglądarka, Teams albo poprzednie uruchomienie.
+Zamknij je albo w Menedżerze zadań (Ctrl+Shift+Esc) zakończ `python.exe`. Druga kamera:
+`--camera 1`. Okno programu zamykaj klawiszem `q`, Esc albo krzyżykiem (to kończy program
+i zwalnia kamerę).
+
+**Mikrofon sam się zmienił**
+
+Windows zmienia domyślny mikrofon np. po podłączeniu kamery. Podawaj go wprost:
+`--mic "C920"` albo `--mic "REDMI"` (`--input` w `voice.py`).
+
+**Przerwy w dźwięku / „NIE NADĄŻA”**
+
+Zwiększ blok (`--voice-block-ms 160`), skróć próbkę (`--voice-max-ref-min 5`) albo zamknij
+inne programy obciążające kartę. `python check_gpu.py` pokaże, czy liczy karta.
+
+**Napisy u góry obrazu nachodzą na siebie**
+
+Linia statusu jest dłuższa niż okno. Na kamerze i tak chowasz napisy klawiszem `h`.
 
 ## Struktura
 
